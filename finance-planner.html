@@ -1,0 +1,1328 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Гроссбух — финансовый планировщик</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@18.3.1",
+    "react/jsx-runtime": "https://esm.sh/react@18.3.1/jsx-runtime",
+    "react/jsx-dev-runtime": "https://esm.sh/react@18.3.1/jsx-dev-runtime",
+    "react-dom": "https://esm.sh/react-dom@18.3.1",
+    "react-dom/client": "https://esm.sh/react-dom@18.3.1/client",
+    "recharts": "https://esm.sh/recharts@2.12.7?deps=react@18.3.1,react-dom@18.3.1",
+    "lucide-react": "https://esm.sh/lucide-react@0.446.0?deps=react@18.3.1"
+  }
+}
+</script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  html, body, #root { height: 100%; }
+  body { margin: 0; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+  /* window.storage shim — persists to localStorage so the app works as a plain static file. */
+  window.storage = {
+    async get(key) {
+      return { value: localStorage.getItem(key) };
+    },
+    async set(key, value) {
+      localStorage.setItem(key, value);
+      return true;
+    },
+  };
+</script>
+
+<script type="text/babel" data-type="module" data-presets="react">
+import React, { useState, useEffect, useMemo } from "react";
+import ReactDOM from "react-dom/client";
+import {
+  PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+} from "recharts";
+import {
+  Home, Wallet, Receipt, Tags, TrendingUp, Target, RefreshCw, Settings as SettingsIcon,
+  Plus, X, Pencil, Trash2, AlertTriangle, ChevronLeft, ChevronRight, Check, BookOpen,
+} from "lucide-react";
+
+/* ---------------------------------- constants ---------------------------------- */
+
+const STORAGE_KEY = "finance-planner-data";
+
+const ACCOUNT_TYPES = [
+  { value: "card", label: "Карта" },
+  { value: "cash", label: "Наличные" },
+  { value: "savings", label: "Вклад" },
+  { value: "ewallet", label: "E-кошелёк" },
+];
+
+const CURRENCIES = ["₸", "$", "€", "₽", "₴"];
+
+const SWATCHES = [
+  "#8A4A2E", "#3B5A73", "#6B4C7A", "#7A5C2E", "#A23B2E",
+  "#6B7A3B", "#2E7A6B", "#5A5F52", "#2E6B4C", "#B8923F", "#3E8A63", "#71685C",
+];
+
+const DEFAULT_CATEGORIES = [
+  { id: "cat-groceries", name: "Продукты", type: "expense", color: "#8A4A2E", preset: true },
+  { id: "cat-transport", name: "Транспорт", type: "expense", color: "#3B5A73", preset: true },
+  { id: "cat-housing", name: "Жильё и коммуналка", type: "expense", color: "#6B4C7A", preset: true },
+  { id: "cat-fun", name: "Развлечения", type: "expense", color: "#7A5C2E", preset: true },
+  { id: "cat-health", name: "Здоровье", type: "expense", color: "#A23B2E", preset: true },
+  { id: "cat-clothes", name: "Одежда", type: "expense", color: "#6B7A3B", preset: true },
+  { id: "cat-cafe", name: "Рестораны и кафе", type: "expense", color: "#2E7A6B", preset: true },
+  { id: "cat-connect", name: "Связь и интернет", type: "expense", color: "#5A5F52", preset: true },
+  { id: "cat-other-exp", name: "Прочее", type: "expense", color: "#71685C", preset: true },
+  { id: "cat-salary", name: "Зарплата", type: "income", color: "#2E6B4C", preset: true },
+  { id: "cat-sidejob", name: "Подработка", type: "income", color: "#3E8A63", preset: true },
+  { id: "cat-other-inc", name: "Прочий доход", type: "income", color: "#5FA37D", preset: true },
+];
+
+const NAV_ITEMS = [
+  { id: "dashboard", label: "Главная", icon: Home },
+  { id: "accounts", label: "Счета", icon: Wallet },
+  { id: "transactions", label: "Операции", icon: Receipt },
+  { id: "categories", label: "Категории", icon: Tags },
+  { id: "reports", label: "Отчёты", icon: TrendingUp },
+  { id: "budgets", label: "Бюджеты", icon: Target },
+  { id: "recurring", label: "Платежи", icon: RefreshCw },
+  { id: "settings", label: "Настройки", icon: SettingsIcon },
+];
+
+const GLOBAL_CSS = `
+  .fp-app { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .fp-num { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .fp-credit { color: #2E6B4C; }
+  .fp-debit { color: #A23B2E; }
+  .fp-row:hover { background: #E3E8DC; }
+  .fp-navbtn:hover { background: rgba(255,255,255,0.06); }
+  .fp-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+  .fp-scroll::-webkit-scrollbar-thumb { background: #CBD4C2; border-radius: 3px; }
+  .fp-input:focus { outline: none; border-color: #B8923F; box-shadow: 0 0 0 3px rgba(184,146,63,0.15); }
+`;
+
+/* ---------------------------------- utils ---------------------------------- */
+
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+function toDateStr(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+function parseLocalDate(str) {
+  return new Date(str + "T00:00:00");
+}
+function formatMoney(amount, currency) {
+  const rounded = Math.round(amount);
+  const formatted = Math.abs(rounded).toLocaleString("ru-RU");
+  const sign = rounded < 0 ? "−" : "";
+  return `${sign}${formatted} ${currency}`;
+}
+function startOfWeek(date) {
+  const d = new Date(date);
+  const day = d.getDay();
+  const diff = (day === 0 ? -6 : 1) - day;
+  d.setDate(d.getDate() + diff);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+function endOfWeek(date) {
+  const s = startOfWeek(date);
+  const e = new Date(s);
+  e.setDate(e.getDate() + 6);
+  e.setHours(23, 59, 59, 999);
+  return e;
+}
+function startOfMonth(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), 1);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+function endOfMonth(date) {
+  const d = new Date(date.getFullYear(), date.getMonth() + 1, 0);
+  d.setHours(23, 59, 59, 999);
+  return d;
+}
+function getRange(mode, refDate) {
+  return mode === "week"
+    ? { start: startOfWeek(refDate), end: endOfWeek(refDate) }
+    : { start: startOfMonth(refDate), end: endOfMonth(refDate) };
+}
+function shiftDate(mode, refDate, delta) {
+  const d = new Date(refDate);
+  if (mode === "week") d.setDate(d.getDate() + delta * 7);
+  else d.setMonth(d.getMonth() + delta);
+  return d;
+}
+function fmtRangeLabel(mode, range) {
+  const opts = { day: "numeric", month: "short" };
+  if (mode === "week") {
+    return `${range.start.toLocaleDateString("ru-RU", opts)} – ${range.end.toLocaleDateString("ru-RU", opts)}`;
+  }
+  return range.start.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
+}
+function inRange(dateStr, range) {
+  const d = parseLocalDate(dateStr);
+  return d >= range.start && d <= range.end;
+}
+function addFrequency(dateStr, frequency) {
+  const d = parseLocalDate(dateStr);
+  if (frequency === "weekly") d.setDate(d.getDate() + 7);
+  else d.setMonth(d.getMonth() + 1);
+  return toDateStr(d);
+}
+function daysUntil(dateStr) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const d = parseLocalDate(dateStr);
+  return Math.round((d - today) / 86400000);
+}
+function sumByType(txns, type) {
+  return txns.filter((t) => t.type === type).reduce((s, t) => s + t.amount, 0);
+}
+function pctChange(curr, prev) {
+  if (prev === 0) return curr === 0 ? 0 : null;
+  return ((curr - prev) / prev) * 100;
+}
+
+/* ---------------------------------- shared bits ---------------------------------- */
+
+function Card({ children, className = "", style = {} }) {
+  return (
+    <div
+      className={`rounded-xl bg-white p-4 ${className}`}
+      style={{ border: "1px solid #CBD4C2", ...style }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function StatCard({ label, value, tone, sub }) {
+  const toneClass = tone === "credit" ? "fp-credit" : tone === "debit" ? "fp-debit" : "";
+  return (
+    <Card>
+      <div className="text-xs uppercase tracking-wide" style={{ color: "#5C6857" }}>{label}</div>
+      <div className={`fp-num text-2xl font-semibold mt-1 ${toneClass}`} style={{ color: tone ? undefined : "#1E2A22" }}>
+        {value}
+      </div>
+      {sub && <div className="text-xs mt-1" style={{ color: "#5C6857" }}>{sub}</div>}
+    </Card>
+  );
+}
+
+function EmptyState({ title, hint, actionLabel, onAction }) {
+  return (
+    <Card className="text-center py-10">
+      <div className="text-sm font-semibold" style={{ color: "#1E2A22" }}>{title}</div>
+      {hint && <div className="text-sm mt-1" style={{ color: "#5C6857" }}>{hint}</div>}
+      {actionLabel && (
+        <button
+          onClick={onAction}
+          className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium"
+          style={{ background: "#B8923F", color: "#1E2A22" }}
+        >
+          <Plus size={15} /> {actionLabel}
+        </button>
+      )}
+    </Card>
+  );
+}
+
+function ProgressBar({ pct }) {
+  const color = pct >= 1 ? "#A23B2E" : pct >= 0.8 ? "#C08A2E" : "#2E6B4C";
+  const width = Math.min(pct * 100, 100);
+  return (
+    <div className="w-full rounded-full overflow-hidden" style={{ height: 8, background: "#E3E8DC" }}>
+      <div className="h-full rounded-full" style={{ width: `${width}%`, background: color, transition: "width 0.4s ease" }} />
+    </div>
+  );
+}
+
+function Dot({ color }) {
+  return <span className="inline-block rounded-full shrink-0" style={{ width: 9, height: 9, background: color }} />;
+}
+
+function IconBtn({ onClick, children, title }) {
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      className="p-1.5 rounded-lg"
+      style={{ color: "#5C6857" }}
+      onMouseEnter={(e) => (e.currentTarget.style.background = "#E3E8DC")}
+      onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+    >
+      {children}
+    </button>
+  );
+}
+
+function PrimaryBtn({ onClick, children, type = "button" }) {
+  return (
+    <button
+      type={type}
+      onClick={onClick}
+      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium"
+      style={{ background: "#B8923F", color: "#1E2A22" }}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Field({ label, children }) {
+  return (
+    <label className="block mb-3">
+      <span className="block text-xs font-medium mb-1" style={{ color: "#5C6857" }}>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+const inputStyle = {
+  width: "100%",
+  padding: "8px 10px",
+  borderRadius: "8px",
+  border: "1px solid #CBD4C2",
+  fontSize: "14px",
+  color: "#1E2A22",
+  background: "#fff",
+};
+
+function Modal({ title, onClose, children }) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: "rgba(23,38,29,0.5)" }}
+      onClick={onClose}
+    >
+      <div
+        className="w-full rounded-xl bg-white p-5 overflow-y-auto fp-scroll"
+        style={{ maxWidth: "26rem", maxHeight: "88vh", border: "1px solid #CBD4C2" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-base font-semibold" style={{ color: "#1E2A22" }}>{title}</h3>
+          <button onClick={onClose}><X size={18} style={{ color: "#5C6857" }} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------- forms ---------------------------------- */
+
+function TransactionForm({ initial, accounts, categories, onSave, onCancel }) {
+  const [type, setType] = useState(initial?.type || "expense");
+  const [amount, setAmount] = useState(initial?.amount ?? "");
+  const [accountId, setAccountId] = useState(initial?.accountId || accounts[0]?.id || "");
+  const [categoryId, setCategoryId] = useState(initial?.categoryId || "");
+  const [date, setDate] = useState(initial?.date || toDateStr(new Date()));
+  const [note, setNote] = useState(initial?.note || "");
+
+  const filteredCats = categories.filter((c) => c.type === type);
+  useEffect(() => {
+    if (!filteredCats.find((c) => c.id === categoryId)) setCategoryId(filteredCats[0]?.id || "");
+    // eslint-disable-next-line
+  }, [type]);
+
+  const valid = Number(amount) > 0 && accountId && categoryId && date;
+
+  return (
+    <div>
+      <div className="flex rounded-lg overflow-hidden mb-4" style={{ border: "1px solid #CBD4C2" }}>
+        {["expense", "income"].map((t) => (
+          <button
+            key={t}
+            onClick={() => setType(t)}
+            className="flex-1 py-2 text-sm font-medium"
+            style={{
+              background: type === t ? (t === "expense" ? "#A23B2E" : "#2E6B4C") : "#fff",
+              color: type === t ? "#fff" : "#5C6857",
+            }}
+          >
+            {t === "expense" ? "Расход" : "Доход"}
+          </button>
+        ))}
+      </div>
+      <Field label="Сумма">
+        <input className="fp-input" style={inputStyle} type="number" min="0" step="0.01" value={amount}
+          onChange={(e) => setAmount(e.target.value)} placeholder="0" />
+      </Field>
+      <Field label="Счёт">
+        <select className="fp-input" style={inputStyle} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+          {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Категория">
+        <select className="fp-input" style={inputStyle} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          {filteredCats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Дата">
+        <input className="fp-input" style={inputStyle} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+      </Field>
+      <Field label="Комментарий (необязательно)">
+        <input className="fp-input" style={inputStyle} type="text" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Например, продукты на неделю" />
+      </Field>
+      <div className="flex gap-2 mt-4">
+        <button onClick={onCancel} className="flex-1 py-2 rounded-lg text-sm font-medium" style={{ border: "1px solid #CBD4C2", color: "#5C6857" }}>Отмена</button>
+        <button
+          disabled={!valid}
+          onClick={() => onSave({ ...(initial || {}), type, amount: Number(amount), accountId, categoryId, date, note })}
+          className="flex-1 py-2 rounded-lg text-sm font-medium"
+          style={{ background: valid ? "#B8923F" : "#E3E8DC", color: valid ? "#1E2A22" : "#9AA391" }}
+        >
+          Сохранить
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AccountForm({ initial, onSave, onCancel }) {
+  const [name, setName] = useState(initial?.name || "");
+  const [type, setType] = useState(initial?.type || "card");
+  const [initialBalance, setInitialBalance] = useState(initial?.initialBalance ?? "");
+  const valid = name.trim().length > 0 && initialBalance !== "";
+  return (
+    <div>
+      <Field label="Название счёта">
+        <input className="fp-input" style={inputStyle} type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Например, Основная карта" />
+      </Field>
+      <Field label="Тип">
+        <select className="fp-input" style={inputStyle} value={type} onChange={(e) => setType(e.target.value)}>
+          {ACCOUNT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+        </select>
+      </Field>
+      <Field label={initial ? "Начальный баланс" : "Текущий баланс"}>
+        <input className="fp-input" style={inputStyle} type="number" step="0.01" value={initialBalance} onChange={(e) => setInitialBalance(e.target.value)} placeholder="0" />
+      </Field>
+      <div className="flex gap-2 mt-4">
+        <button onClick={onCancel} className="flex-1 py-2 rounded-lg text-sm font-medium" style={{ border: "1px solid #CBD4C2", color: "#5C6857" }}>Отмена</button>
+        <button
+          disabled={!valid}
+          onClick={() => onSave({ ...(initial || {}), name: name.trim(), type, initialBalance: Number(initialBalance) })}
+          className="flex-1 py-2 rounded-lg text-sm font-medium"
+          style={{ background: valid ? "#B8923F" : "#E3E8DC", color: valid ? "#1E2A22" : "#9AA391" }}
+        >
+          Сохранить
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function CategoryForm({ onSave, onCancel }) {
+  const [name, setName] = useState("");
+  const [type, setType] = useState("expense");
+  const [color, setColor] = useState(SWATCHES[0]);
+  const valid = name.trim().length > 0;
+  return (
+    <div>
+      <div className="flex rounded-lg overflow-hidden mb-4" style={{ border: "1px solid #CBD4C2" }}>
+        {["expense", "income"].map((t) => (
+          <button key={t} onClick={() => setType(t)} className="flex-1 py-2 text-sm font-medium"
+            style={{ background: type === t ? (t === "expense" ? "#A23B2E" : "#2E6B4C") : "#fff", color: type === t ? "#fff" : "#5C6857" }}>
+            {t === "expense" ? "Расход" : "Доход"}
+          </button>
+        ))}
+      </div>
+      <Field label="Название категории">
+        <input className="fp-input" style={inputStyle} type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Например, Питомец" />
+      </Field>
+      <Field label="Цвет">
+        <div className="flex flex-wrap gap-2">
+          {SWATCHES.map((s) => (
+            <button key={s} onClick={() => setColor(s)} className="rounded-full" style={{ width: 24, height: 24, background: s, border: color === s ? "2px solid #1E2A22" : "2px solid transparent" }} />
+          ))}
+        </div>
+      </Field>
+      <div className="flex gap-2 mt-4">
+        <button onClick={onCancel} className="flex-1 py-2 rounded-lg text-sm font-medium" style={{ border: "1px solid #CBD4C2", color: "#5C6857" }}>Отмена</button>
+        <button
+          disabled={!valid}
+          onClick={() => onSave({ name: name.trim(), type, color, preset: false })}
+          className="flex-1 py-2 rounded-lg text-sm font-medium"
+          style={{ background: valid ? "#B8923F" : "#E3E8DC", color: valid ? "#1E2A22" : "#9AA391" }}
+        >
+          Сохранить
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function BudgetForm({ initial, categories, onSave, onCancel }) {
+  const expenseCats = categories.filter((c) => c.type === "expense");
+  const [categoryId, setCategoryId] = useState(initial?.categoryId || expenseCats[0]?.id || "");
+  const [limit, setLimit] = useState(initial?.limit ?? "");
+  const [period, setPeriod] = useState(initial?.period || "month");
+  const valid = Number(limit) > 0 && categoryId;
+  return (
+    <div>
+      <Field label="Категория">
+        <select className="fp-input" style={inputStyle} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          {expenseCats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Лимит">
+        <input className="fp-input" style={inputStyle} type="number" min="0" step="0.01" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="0" />
+      </Field>
+      <Field label="Период">
+        <div className="flex rounded-lg overflow-hidden" style={{ border: "1px solid #CBD4C2" }}>
+          {[{ v: "week", l: "Неделя" }, { v: "month", l: "Месяц" }].map((p) => (
+            <button key={p.v} onClick={() => setPeriod(p.v)} className="flex-1 py-2 text-sm font-medium"
+              style={{ background: period === p.v ? "#17261D" : "#fff", color: period === p.v ? "#fff" : "#5C6857" }}>
+              {p.l}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <div className="flex gap-2 mt-4">
+        <button onClick={onCancel} className="flex-1 py-2 rounded-lg text-sm font-medium" style={{ border: "1px solid #CBD4C2", color: "#5C6857" }}>Отмена</button>
+        <button
+          disabled={!valid}
+          onClick={() => onSave({ ...(initial || {}), categoryId, limit: Number(limit), period })}
+          className="flex-1 py-2 rounded-lg text-sm font-medium"
+          style={{ background: valid ? "#B8923F" : "#E3E8DC", color: valid ? "#1E2A22" : "#9AA391" }}
+        >
+          Сохранить
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function RecurringForm({ initial, accounts, categories, onSave, onCancel }) {
+  const expenseCats = categories.filter((c) => c.type === "expense");
+  const [name, setName] = useState(initial?.name || "");
+  const [amount, setAmount] = useState(initial?.amount ?? "");
+  const [accountId, setAccountId] = useState(initial?.accountId || accounts[0]?.id || "");
+  const [categoryId, setCategoryId] = useState(initial?.categoryId || expenseCats[0]?.id || "");
+  const [frequency, setFrequency] = useState(initial?.frequency || "monthly");
+  const [nextDate, setNextDate] = useState(initial?.nextDate || toDateStr(new Date()));
+  const valid = name.trim().length > 0 && Number(amount) > 0 && accountId && categoryId && nextDate;
+  return (
+    <div>
+      <Field label="Название">
+        <input className="fp-input" style={inputStyle} type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Например, Подписка на музыку" />
+      </Field>
+      <Field label="Сумма">
+        <input className="fp-input" style={inputStyle} type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" />
+      </Field>
+      <Field label="Счёт списания">
+        <select className="fp-input" style={inputStyle} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+          {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Категория">
+        <select className="fp-input" style={inputStyle} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          {expenseCats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Периодичность">
+        <div className="flex rounded-lg overflow-hidden" style={{ border: "1px solid #CBD4C2" }}>
+          {[{ v: "weekly", l: "Раз в неделю" }, { v: "monthly", l: "Раз в месяц" }].map((p) => (
+            <button key={p.v} onClick={() => setFrequency(p.v)} className="flex-1 py-2 text-sm font-medium"
+              style={{ background: frequency === p.v ? "#17261D" : "#fff", color: frequency === p.v ? "#fff" : "#5C6857" }}>
+              {p.l}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field label="Следующее списание">
+        <input className="fp-input" style={inputStyle} type="date" value={nextDate} onChange={(e) => setNextDate(e.target.value)} />
+      </Field>
+      <div className="flex gap-2 mt-4">
+        <button onClick={onCancel} className="flex-1 py-2 rounded-lg text-sm font-medium" style={{ border: "1px solid #CBD4C2", color: "#5C6857" }}>Отмена</button>
+        <button
+          disabled={!valid}
+          onClick={() => onSave({ ...(initial || {}), name: name.trim(), amount: Number(amount), accountId, categoryId, frequency, nextDate })}
+          className="flex-1 py-2 rounded-lg text-sm font-medium"
+          style={{ background: valid ? "#B8923F" : "#E3E8DC", color: valid ? "#1E2A22" : "#9AA391" }}
+        >
+          Сохранить
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------- views ---------------------------------- */
+
+function DashboardView({ accounts, categories, transactions, budgetStatuses, upcoming, currency, accountBalance, openModal, onMarkPaid, setActiveTab }) {
+  if (accounts.length === 0) {
+    return (
+      <EmptyState
+        title="Добавьте первый счёт, чтобы начать"
+        hint="Карта, наличные или вклад — с этого начинается учёт."
+        actionLabel="Добавить счёт"
+        onAction={() => openModal("account", null)}
+      />
+    );
+  }
+
+  const today = new Date();
+  const weekRange = getRange("week", today);
+  const monthRange = getRange("month", today);
+  const weekTxns = transactions.filter((t) => inRange(t.date, weekRange));
+  const monthTxns = transactions.filter((t) => inRange(t.date, monthRange));
+  const totalBalance = accounts.reduce((s, a) => s + accountBalance(a.id), 0);
+  const alerts = budgetStatuses.filter((b) => b.pct >= 0.8);
+  const recent = [...transactions].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 6);
+
+  return (
+    <div className="space-y-5">
+      <Card style={{ background: "#17261D", border: "none" }}>
+        <div className="text-xs uppercase tracking-wide" style={{ color: "#9CB093" }}>Общий баланс</div>
+        <div className="fp-num text-3xl font-semibold mt-1" style={{ color: "#F3F5EF" }}>{formatMoney(totalBalance, currency)}</div>
+        <div className="text-xs mt-1" style={{ color: "#7C8A76" }}>{accounts.length} {accounts.length === 1 ? "счёт" : "счетов"}</div>
+      </Card>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <Card>
+          <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: "#5C6857" }}>За неделю</div>
+          <div className="flex justify-between text-sm mb-1"><span style={{ color: "#5C6857" }}>Доход</span><span className="fp-num fp-credit">{formatMoney(sumByType(weekTxns, "income"), currency)}</span></div>
+          <div className="flex justify-between text-sm mb-1"><span style={{ color: "#5C6857" }}>Расход</span><span className="fp-num fp-debit">{formatMoney(sumByType(weekTxns, "expense"), currency)}</span></div>
+          <div className="flex justify-between text-sm font-semibold pt-1" style={{ borderTop: "1px solid #CBD4C2" }}>
+            <span>Итого</span><span className="fp-num">{formatMoney(sumByType(weekTxns, "income") - sumByType(weekTxns, "expense"), currency)}</span>
+          </div>
+        </Card>
+        <Card>
+          <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: "#5C6857" }}>За месяц</div>
+          <div className="flex justify-between text-sm mb-1"><span style={{ color: "#5C6857" }}>Доход</span><span className="fp-num fp-credit">{formatMoney(sumByType(monthTxns, "income"), currency)}</span></div>
+          <div className="flex justify-between text-sm mb-1"><span style={{ color: "#5C6857" }}>Расход</span><span className="fp-num fp-debit">{formatMoney(sumByType(monthTxns, "expense"), currency)}</span></div>
+          <div className="flex justify-between text-sm font-semibold pt-1" style={{ borderTop: "1px solid #CBD4C2" }}>
+            <span>Итого</span><span className="fp-num">{formatMoney(sumByType(monthTxns, "income") - sumByType(monthTxns, "expense"), currency)}</span>
+          </div>
+        </Card>
+      </div>
+
+      {alerts.length > 0 && (
+        <Card>
+          <div className="flex items-center gap-2 text-sm font-semibold mb-3" style={{ color: "#A23B2E" }}>
+            <AlertTriangle size={16} /> Близко к лимиту
+          </div>
+          <div className="space-y-3">
+            {alerts.map((b) => {
+              const cat = categories.find((c) => c.id === b.categoryId);
+              return (
+                <div key={b.id}>
+                  <div className="flex justify-between text-sm mb-1">
+                    <span className="flex items-center gap-1.5"><Dot color={cat?.color} />{cat?.name}</span>
+                    <span className="fp-num">{formatMoney(b.spent, currency)} / {formatMoney(b.limit, currency)}</span>
+                  </div>
+                  <ProgressBar pct={b.pct} />
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {upcoming.length > 0 && (
+        <Card>
+          <div className="text-sm font-semibold mb-3">Скоро списания</div>
+          <div className="space-y-2">
+            {upcoming.map((r) => {
+              const acc = accounts.find((a) => a.id === r.accountId);
+              const du = daysUntil(r.nextDate);
+              return (
+                <div key={r.id} className="flex items-center justify-between text-sm py-1.5">
+                  <div>
+                    <div className="font-medium">{r.name}</div>
+                    <div className="text-xs" style={{ color: du < 0 ? "#A23B2E" : "#5C6857" }}>
+                      {acc?.name} · {du < 0 ? "просрочен" : du === 0 ? "сегодня" : `через ${du} дн.`}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="fp-num fp-debit">{formatMoney(r.amount, currency)}</span>
+                    <button onClick={() => onMarkPaid(r)} className="text-xs font-medium px-2 py-1 rounded-lg" style={{ background: "#E3E8DC", color: "#1E2A22" }}>Оплачено</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      <Card>
+        <div className="flex items-center justify-between mb-3">
+          <div className="text-sm font-semibold">Последние операции</div>
+          <button onClick={() => setActiveTab("transactions")} className="text-xs font-medium" style={{ color: "#B8923F" }}>Все операции</button>
+        </div>
+        {recent.length === 0 ? (
+          <div className="text-sm py-4 text-center" style={{ color: "#5C6857" }}>Пока нет операций — добавьте первую.</div>
+        ) : (
+          <div>
+            {recent.map((t) => {
+              const cat = categories.find((c) => c.id === t.categoryId);
+              return (
+                <div key={t.id} className="flex items-center justify-between py-2 fp-row" style={{ borderBottom: "1px solid #E3E8DC" }}>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Dot color={cat?.color} />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium truncate">{cat?.name || "Без категории"}</div>
+                      <div className="text-xs" style={{ color: "#5C6857" }}>{parseLocalDate(t.date).toLocaleDateString("ru-RU", { day: "numeric", month: "short" })}</div>
+                    </div>
+                  </div>
+                  <span className={`fp-num text-sm ${t.type === "income" ? "fp-credit" : "fp-debit"}`}>
+                    {t.type === "income" ? "+" : "−"}{formatMoney(t.amount, currency).replace("−", "")}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      <PrimaryBtn onClick={() => openModal("transaction", null)}><Plus size={16} /> Добавить операцию</PrimaryBtn>
+    </div>
+  );
+}
+
+function AccountsView({ accounts, accountBalance, currency, openModal, onDelete }) {
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Счета</h2>
+        <PrimaryBtn onClick={() => openModal("account", null)}><Plus size={15} /> Добавить счёт</PrimaryBtn>
+      </div>
+      {accounts.length === 0 ? (
+        <EmptyState title="Счетов пока нет" hint="Добавьте карту, наличные или вклад." actionLabel="Добавить счёт" onAction={() => openModal("account", null)} />
+      ) : (
+        <div className="space-y-3">
+          {accounts.map((a) => {
+            const bal = accountBalance(a.id);
+            return (
+              <Card key={a.id} className="flex items-center justify-between">
+                <div>
+                  <div className="font-medium text-sm">{a.name}</div>
+                  <div className="text-xs" style={{ color: "#5C6857" }}>{ACCOUNT_TYPES.find((t) => t.value === a.type)?.label}</div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className={`fp-num font-semibold ${bal < 0 ? "fp-debit" : ""}`}>{formatMoney(bal, currency)}</span>
+                  <IconBtn onClick={() => openModal("account", a)} title="Изменить"><Pencil size={15} /></IconBtn>
+                  <IconBtn onClick={() => onDelete(a.id)} title="Удалить"><Trash2 size={15} /></IconBtn>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TransactionsView({ transactions, accounts, categories, currency, openModal, onDelete }) {
+  const [filterAccount, setFilterAccount] = useState("all");
+  const [filterCategory, setFilterCategory] = useState("all");
+
+  const filtered = transactions
+    .filter((t) => filterAccount === "all" || t.accountId === filterAccount)
+    .filter((t) => filterCategory === "all" || t.categoryId === filterCategory)
+    .sort((a, b) => (a.date < b.date ? 1 : -1));
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <h2 className="text-lg font-semibold">Операции</h2>
+        <PrimaryBtn onClick={() => openModal("transaction", null)}><Plus size={15} /> Добавить операцию</PrimaryBtn>
+      </div>
+      <div className="flex gap-2 flex-wrap">
+        <select className="fp-input" style={{ ...inputStyle, width: "auto" }} value={filterAccount} onChange={(e) => setFilterAccount(e.target.value)}>
+          <option value="all">Все счета</option>
+          {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+        <select className="fp-input" style={{ ...inputStyle, width: "auto" }} value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)}>
+          <option value="all">Все категории</option>
+          {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </div>
+      {filtered.length === 0 ? (
+        <EmptyState title="Операций не найдено" hint="Измените фильтры или добавьте новую операцию." actionLabel="Добавить операцию" onAction={() => openModal("transaction", null)} />
+      ) : (
+        <Card>
+          {filtered.map((t) => {
+            const cat = categories.find((c) => c.id === t.categoryId);
+            const acc = accounts.find((a) => a.id === t.accountId);
+            return (
+              <div key={t.id} className="flex items-center justify-between py-2.5 fp-row" style={{ borderBottom: "1px solid #E3E8DC" }}>
+                <div className="flex items-center gap-2 min-w-0">
+                  <Dot color={cat?.color} />
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium truncate">{cat?.name || "Без категории"}{t.note ? ` · ${t.note}` : ""}</div>
+                    <div className="text-xs" style={{ color: "#5C6857" }}>{acc?.name} · {parseLocalDate(t.date).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric" })}</div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className={`fp-num text-sm ${t.type === "income" ? "fp-credit" : "fp-debit"}`}>
+                    {t.type === "income" ? "+" : "−"}{formatMoney(t.amount, currency).replace("−", "")}
+                  </span>
+                  <IconBtn onClick={() => openModal("transaction", t)} title="Изменить"><Pencil size={14} /></IconBtn>
+                  <IconBtn onClick={() => onDelete(t.id)} title="Удалить"><Trash2 size={14} /></IconBtn>
+                </div>
+              </div>
+            );
+          })}
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function CategoriesView({ categories, openModal, onDelete }) {
+  const expense = categories.filter((c) => c.type === "expense");
+  const income = categories.filter((c) => c.type === "income");
+  const Group = ({ title, list }) => (
+    <div>
+      <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: "#5C6857" }}>{title}</div>
+      <div className="flex flex-wrap gap-2">
+        {list.map((c) => (
+          <div key={c.id} className="flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full" style={{ border: "1px solid #CBD4C2", background: "#fff" }}>
+            <Dot color={c.color} />
+            <span className="text-sm">{c.name}</span>
+            {!c.preset && (
+              <button onClick={() => onDelete(c.id)} className="ml-1"><X size={13} style={{ color: "#5C6857" }} /></button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Категории</h2>
+        <PrimaryBtn onClick={() => openModal("category", null)}><Plus size={15} /> Добавить категорию</PrimaryBtn>
+      </div>
+      <Group title="Расходы" list={expense} />
+      <Group title="Доходы" list={income} />
+    </div>
+  );
+}
+
+function ReportsView({ transactions, categories, currency }) {
+  const [mode, setMode] = useState("week");
+  const [offset, setOffset] = useState(0);
+
+  const refDate = shiftDate(mode, new Date(), offset);
+  const range = getRange(mode, refDate);
+  const prevRange = getRange(mode, shiftDate(mode, refDate, -1));
+  const periodTxns = transactions.filter((t) => inRange(t.date, range));
+  const prevTxns = transactions.filter((t) => inRange(t.date, prevRange));
+
+  const income = sumByType(periodTxns, "income");
+  const expense = sumByType(periodTxns, "expense");
+  const prevIncome = sumByType(prevTxns, "income");
+  const prevExpense = sumByType(prevTxns, "expense");
+  const incChange = pctChange(income, prevIncome);
+  const expChange = pctChange(expense, prevExpense);
+
+  const breakdown = useMemo(() => {
+    const map = {};
+    periodTxns.filter((t) => t.type === "expense").forEach((t) => { map[t.categoryId] = (map[t.categoryId] || 0) + t.amount; });
+    return Object.entries(map).map(([categoryId, amount]) => {
+      const cat = categories.find((c) => c.id === categoryId);
+      return { categoryId, amount, name: cat ? cat.name : "Без категории", color: cat ? cat.color : "#999" };
+    }).sort((a, b) => b.amount - a.amount);
+  }, [periodTxns, categories]);
+
+  const trend = useMemo(() => {
+    const arr = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = shiftDate(mode, refDate, -i);
+      const r = getRange(mode, d);
+      const txns = transactions.filter((t) => inRange(t.date, r));
+      arr.push({
+        label: mode === "week" ? `${d.getDate()}.${d.getMonth() + 1}` : d.toLocaleDateString("ru-RU", { month: "short" }),
+        Доход: sumByType(txns, "income"),
+        Расход: sumByType(txns, "expense"),
+      });
+    }
+    return arr;
+    // eslint-disable-next-line
+  }, [transactions, mode, refDate.getTime()]);
+
+  const forecastCats = useMemo(() => {
+    const expCatIds = new Set(categories.filter((c) => c.type === "expense").map((c) => c.id));
+    periodTxns.forEach((t) => t.type === "expense" && expCatIds.add(t.categoryId));
+    return Array.from(expCatIds).map((categoryId) => {
+      const cat = categories.find((c) => c.id === categoryId);
+      const spent = periodTxns.filter((t) => t.categoryId === categoryId && t.type === "expense").reduce((s, t) => s + t.amount, 0);
+      const pastAmounts = [1, 2, 3].map((n) => {
+        const pRange = getRange(mode, shiftDate(mode, refDate, -n));
+        return transactions.filter((t) => t.categoryId === categoryId && t.type === "expense" && inRange(t.date, pRange)).reduce((s, t) => s + t.amount, 0);
+      }).filter((a) => a > 0);
+      let forecast;
+      if (pastAmounts.length) {
+        forecast = pastAmounts.reduce((a, b) => a + b, 0) / pastAmounts.length;
+      } else {
+        const now = new Date();
+        const totalMs = range.end - range.start;
+        const elapsedMs = Math.min(Math.max(now - range.start, 0), totalMs);
+        forecast = elapsedMs <= 0 ? spent : (spent / elapsedMs) * totalMs;
+      }
+      return { categoryId, name: cat?.name || "—", color: cat?.color || "#999", spent, forecast: Math.max(forecast, spent) };
+    }).filter((f) => f.spent > 0 || f.forecast > 0).sort((a, b) => b.forecast - a.forecast);
+  }, [periodTxns, transactions, categories, mode, refDate.getTime(), range.start, range.end]);
+
+  const totalForecast = forecastCats.reduce((s, f) => s + f.forecast, 0);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <h2 className="text-lg font-semibold">Отчёты</h2>
+        <div className="flex rounded-lg overflow-hidden" style={{ border: "1px solid #CBD4C2" }}>
+          {[{ v: "week", l: "Неделя" }, { v: "month", l: "Месяц" }].map((p) => (
+            <button key={p.v} onClick={() => { setMode(p.v); setOffset(0); }} className="px-3 py-1.5 text-sm font-medium"
+              style={{ background: mode === p.v ? "#17261D" : "#fff", color: mode === p.v ? "#fff" : "#5C6857" }}>
+              {p.l}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-center gap-3">
+        <IconBtn onClick={() => setOffset((o) => o - 1)}><ChevronLeft size={18} /></IconBtn>
+        <span className="text-sm font-medium">{fmtRangeLabel(mode, range)}</span>
+        <IconBtn onClick={() => setOffset((o) => Math.min(o + 1, 0))}><ChevronRight size={18} /></IconBtn>
+      </div>
+
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+        <StatCard label="Доход" value={formatMoney(income, currency)} tone="credit" sub={incChange === null ? undefined : `${incChange >= 0 ? "+" : ""}${incChange.toFixed(0)}% к пред. периоду`} />
+        <StatCard label="Расход" value={formatMoney(expense, currency)} tone="debit" sub={expChange === null ? undefined : `${expChange >= 0 ? "+" : ""}${expChange.toFixed(0)}% к пред. периоду`} />
+        <StatCard label="Итого" value={formatMoney(income - expense, currency)} />
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <Card>
+          <div className="text-sm font-semibold mb-2">По категориям</div>
+          {breakdown.length === 0 ? (
+            <div className="text-sm py-8 text-center" style={{ color: "#5C6857" }}>Нет расходов за этот период</div>
+          ) : (
+            <>
+              <ResponsiveContainer width="100%" height={200}>
+                <PieChart>
+                  <Pie data={breakdown} dataKey="amount" nameKey="name" innerRadius={55} outerRadius={85} paddingAngle={2} stroke="none">
+                    {breakdown.map((entry, i) => <Cell key={i} fill={entry.color} />)}
+                  </Pie>
+                  <Tooltip formatter={(v) => formatMoney(v, currency)} />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="space-y-1.5 mt-2">
+                {breakdown.slice(0, 6).map((b) => (
+                  <div key={b.categoryId} className="flex items-center justify-between text-xs">
+                    <span className="flex items-center gap-1.5"><Dot color={b.color} />{b.name}</span>
+                    <span className="fp-num">{formatMoney(b.amount, currency)}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </Card>
+
+        <Card>
+          <div className="text-sm font-semibold mb-2">Динамика</div>
+          <ResponsiveContainer width="100%" height={240}>
+            <BarChart data={trend}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#E3E8DC" vertical={false} />
+              <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#5C6857" }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fill: "#5C6857" }} axisLine={false} tickLine={false} width={40} />
+              <Tooltip formatter={(v) => formatMoney(v, currency)} />
+              <Bar dataKey="Доход" fill="#2E6B4C" radius={[3, 3, 0, 0]} />
+              <Bar dataKey="Расход" fill="#A23B2E" radius={[3, 3, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </Card>
+      </div>
+
+      <Card>
+        <div className="text-sm font-semibold">Прогноз расходов</div>
+        <div className="text-xs mb-3" style={{ color: "#5C6857" }}>По среднему за последние периоды, либо по темпу текущих трат</div>
+        {forecastCats.length === 0 ? (
+          <div className="text-sm py-4 text-center" style={{ color: "#5C6857" }}>Недостаточно данных для прогноза</div>
+        ) : (
+          <div className="space-y-2">
+            {forecastCats.map((f) => (
+              <div key={f.categoryId} className="flex items-center justify-between text-sm">
+                <span className="flex items-center gap-1.5"><Dot color={f.color} />{f.name}</span>
+                <span className="fp-num">{formatMoney(f.spent, currency)} <span style={{ color: "#9AA391" }}>из ~{formatMoney(f.forecast, currency)}</span></span>
+              </div>
+            ))}
+            <div className="flex items-center justify-between text-sm font-semibold pt-2" style={{ borderTop: "1px solid #CBD4C2" }}>
+              <span>Итого прогноз</span>
+              <span className="fp-num">~{formatMoney(totalForecast, currency)}</span>
+            </div>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function BudgetsView({ budgetStatuses, categories, currency, openModal, onDelete }) {
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Бюджеты</h2>
+        <PrimaryBtn onClick={() => openModal("budget", null)}><Plus size={15} /> Добавить лимит</PrimaryBtn>
+      </div>
+      {budgetStatuses.length === 0 ? (
+        <EmptyState title="Лимиты пока не заданы" hint="Задайте лимит по категории, чтобы отслеживать бюджет." actionLabel="Добавить лимит" onAction={() => openModal("budget", null)} />
+      ) : (
+        <div className="space-y-3">
+          {budgetStatuses.map((b) => {
+            const cat = categories.find((c) => c.id === b.categoryId);
+            return (
+              <Card key={b.id}>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-sm font-medium flex items-center gap-1.5"><Dot color={cat?.color} />{cat?.name}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: "#E3E8DC", color: "#5C6857" }}>{b.period === "week" ? "неделя" : "месяц"}</span>
+                    <IconBtn onClick={() => openModal("budget", b)} title="Изменить"><Pencil size={14} /></IconBtn>
+                    <IconBtn onClick={() => onDelete(b.id)} title="Удалить"><Trash2 size={14} /></IconBtn>
+                  </div>
+                </div>
+                <div className="flex justify-between text-sm mb-1.5">
+                  <span className="fp-num">{formatMoney(b.spent, currency)}</span>
+                  <span className="fp-num" style={{ color: "#5C6857" }}>из {formatMoney(b.limit, currency)}</span>
+                </div>
+                <ProgressBar pct={b.pct} />
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RecurringView({ recurring, accounts, categories, currency, openModal, onDelete, onMarkPaid }) {
+  const sorted = [...recurring].sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1));
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">Регулярные платежи</h2>
+        <PrimaryBtn onClick={() => openModal("recurring", null)}><Plus size={15} /> Добавить платёж</PrimaryBtn>
+      </div>
+      {sorted.length === 0 ? (
+        <EmptyState title="Платежей пока нет" hint="Добавьте подписку, коммунальный или другой регулярный платёж." actionLabel="Добавить платёж" onAction={() => openModal("recurring", null)} />
+      ) : (
+        <div className="space-y-3">
+          {sorted.map((r) => {
+            const acc = accounts.find((a) => a.id === r.accountId);
+            const cat = categories.find((c) => c.id === r.categoryId);
+            const du = daysUntil(r.nextDate);
+            const soon = du <= 7;
+            return (
+              <Card key={r.id}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Dot color={cat?.color} />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium truncate">{r.name}</div>
+                      <div className="text-xs" style={{ color: "#5C6857" }}>
+                        {acc?.name} · {r.frequency === "weekly" ? "раз в неделю" : "раз в месяц"} ·{" "}
+                        <span style={{ color: du < 0 ? "#A23B2E" : soon ? "#C08A2E" : "#5C6857" }}>
+                          {du < 0 ? "просрочен" : du === 0 ? "сегодня" : `через ${du} дн.`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="fp-num fp-debit text-sm">{formatMoney(r.amount, currency)}</span>
+                    <button onClick={() => onMarkPaid(r)} className="text-xs font-medium px-2 py-1 rounded-lg" style={{ background: "#E3E8DC" }}>Оплачено</button>
+                    <IconBtn onClick={() => openModal("recurring", r)} title="Изменить"><Pencil size={14} /></IconBtn>
+                    <IconBtn onClick={() => onDelete(r.id)} title="Удалить"><Trash2 size={14} /></IconBtn>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SettingsView({ currency, setCurrency, profileName, setProfileName, onReset }) {
+  return (
+    <div className="space-y-4 max-w-sm">
+      <h2 className="text-lg font-semibold">Настройки</h2>
+      <Card>
+        <Field label="Имя">
+          <input className="fp-input" style={inputStyle} type="text" value={profileName} onChange={(e) => setProfileName(e.target.value)} placeholder="Как к вам обращаться" />
+        </Field>
+        <Field label="Базовая валюта">
+          <select className="fp-input" style={inputStyle} value={currency} onChange={(e) => setCurrency(e.target.value)}>
+            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </Field>
+      </Card>
+      <Card>
+        <div className="text-sm font-medium mb-1">Сбросить данные</div>
+        <div className="text-xs mb-3" style={{ color: "#5C6857" }}>Удалит все счета, операции, категории, бюджеты и платежи безвозвратно.</div>
+        <button onClick={onReset} className="w-full py-2 rounded-lg text-sm font-medium" style={{ border: "1px solid #A23B2E", color: "#A23B2E" }}>Сбросить все данные</button>
+      </Card>
+    </div>
+  );
+}
+
+/* ---------------------------------- app ---------------------------------- */
+
+function FinancePlanner() {
+  const [loading, setLoading] = useState(true);
+  const [accounts, setAccounts] = useState([]);
+  const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
+  const [transactions, setTransactions] = useState([]);
+  const [budgets, setBudgets] = useState([]);
+  const [recurring, setRecurring] = useState([]);
+  const [currency, setCurrency] = useState("₸");
+  const [profileName, setProfileName] = useState("");
+  const [activeTab, setActiveTab] = useState("dashboard");
+  const [modal, setModal] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await window.storage.get(STORAGE_KEY);
+        if (!cancelled && res && res.value) {
+          const data = JSON.parse(res.value);
+          setAccounts(data.accounts || []);
+          setCategories(data.categories && data.categories.length ? data.categories : DEFAULT_CATEGORIES);
+          setTransactions(data.transactions || []);
+          setBudgets(data.budgets || []);
+          setRecurring(data.recurring || []);
+          setCurrency(data.currency || "₸");
+          setProfileName(data.profileName || "");
+        }
+      } catch (e) {
+        // no saved data yet — defaults already in state
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    const data = { accounts, categories, transactions, budgets, recurring, currency, profileName };
+    window.storage.set(STORAGE_KEY, JSON.stringify(data)).catch(() => {});
+  }, [accounts, categories, transactions, budgets, recurring, currency, profileName, loading]);
+
+  function accountBalance(accountId) {
+    const acc = accounts.find((a) => a.id === accountId);
+    if (!acc) return 0;
+    const txnSum = transactions
+      .filter((t) => t.accountId === accountId)
+      .reduce((s, t) => s + (t.type === "income" ? t.amount : -t.amount), 0);
+    return acc.initialBalance + txnSum;
+  }
+
+  const budgetStatuses = useMemo(() => {
+    return budgets.map((b) => {
+      const bRange = getRange(b.period, new Date());
+      const spent = transactions
+        .filter((t) => t.categoryId === b.categoryId && t.type === "expense" && inRange(t.date, bRange))
+        .reduce((s, t) => s + t.amount, 0);
+      return { ...b, spent, pct: b.limit > 0 ? spent / b.limit : 0 };
+    });
+  }, [budgets, transactions]);
+
+  const upcoming = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const soon = new Date(today);
+    soon.setDate(soon.getDate() + 7);
+    return recurring
+      .filter((r) => parseLocalDate(r.nextDate) <= soon)
+      .sort((a, b) => (a.nextDate < b.nextDate ? -1 : 1));
+  }, [recurring]);
+
+  function openModal(type, data) { setModal({ type, data }); }
+  function closeModal() { setModal(null); }
+
+  function saveTransaction(txn) {
+    setTransactions((prev) => (txn.id ? prev.map((t) => (t.id === txn.id ? txn : t)) : [...prev, { ...txn, id: uid() }]));
+    closeModal();
+  }
+  function deleteTransaction(id) {
+    if (window.confirm("Удалить операцию?")) setTransactions((prev) => prev.filter((t) => t.id !== id));
+  }
+  function saveAccount(acc) {
+    setAccounts((prev) => (acc.id ? prev.map((a) => (a.id === acc.id ? acc : a)) : [...prev, { ...acc, id: uid() }]));
+    closeModal();
+  }
+  function deleteAccount(id) {
+    if (window.confirm("Удалить счёт? Связанные операции останутся, но без привязки к счёту.")) {
+      setAccounts((prev) => prev.filter((a) => a.id !== id));
+    }
+  }
+  function saveCategory(cat) {
+    setCategories((prev) => [...prev, { ...cat, id: uid() }]);
+    closeModal();
+  }
+  function deleteCategory(id) {
+    if (window.confirm("Удалить категорию?")) setCategories((prev) => prev.filter((c) => c.id !== id));
+  }
+  function saveBudget(b) {
+    setBudgets((prev) => (b.id ? prev.map((x) => (x.id === b.id ? b : x)) : [...prev, { ...b, id: uid() }]));
+    closeModal();
+  }
+  function deleteBudget(id) {
+    if (window.confirm("Удалить лимит?")) setBudgets((prev) => prev.filter((b) => b.id !== id));
+  }
+  function saveRecurring(r) {
+    setRecurring((prev) => (r.id ? prev.map((x) => (x.id === r.id ? r : x)) : [...prev, { ...r, id: uid() }]));
+    closeModal();
+  }
+  function deleteRecurring(id) {
+    if (window.confirm("Удалить регулярный платёж?")) setRecurring((prev) => prev.filter((r) => r.id !== id));
+  }
+  function markRecurringPaid(r) {
+    setTransactions((prev) => [...prev, {
+      id: uid(), accountId: r.accountId, categoryId: r.categoryId, amount: r.amount, type: "expense", date: toDateStr(new Date()), note: r.name,
+    }]);
+    setRecurring((prev) => prev.map((x) => (x.id === r.id ? { ...x, nextDate: addFrequency(x.nextDate, x.frequency) } : x)));
+  }
+  function resetAll() {
+    if (window.confirm("Точно удалить все данные? Это необратимо.")) {
+      setAccounts([]); setTransactions([]); setBudgets([]); setRecurring([]); setCategories(DEFAULT_CATEGORIES);
+    }
+  }
+
+  const viewProps = { accounts, categories, transactions, currency, openModal };
+
+  return (
+    <div className="fp-app min-h-screen flex" style={{ background: "#EEF1EA", color: "#1E2A22" }}>
+      <style>{GLOBAL_CSS}</style>
+
+      <aside className="hidden md:flex md:flex-col md:w-56 shrink-0" style={{ background: "#17261D" }}>
+        <div className="p-5 flex items-center gap-2" style={{ color: "#F3F5EF" }}>
+          <BookOpen size={20} />
+          <span className="font-bold text-lg tracking-tight">Гроссбух</span>
+        </div>
+        <nav className="flex-1 px-3 space-y-1">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setActiveTab(item.id)}
+              className="fp-navbtn w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm"
+              style={{
+                background: activeTab === item.id ? "rgba(184,146,63,0.18)" : "transparent",
+                color: activeTab === item.id ? "#D9B871" : "#B7C2AE",
+              }}
+            >
+              <item.icon size={16} />
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        <div className="p-4 text-xs" style={{ color: "#7C8A76" }}>
+          {profileName ? `Здравствуйте, ${profileName}` : "Личный учёт финансов"}
+        </div>
+      </aside>
+
+      <div className="flex-1 flex flex-col" style={{ paddingBottom: "4.5rem" }}>
+        <main className="flex-1 p-4 md:p-8 w-full mx-auto" style={{ maxWidth: "56rem" }}>
+          {loading ? (
+            <div className="text-center py-20 text-sm" style={{ color: "#5C6857" }}>Загрузка…</div>
+          ) : (
+            <>
+              {activeTab === "dashboard" && (
+                <DashboardView
+                  {...viewProps}
+                  budgetStatuses={budgetStatuses}
+                  upcoming={upcoming}
+                  accountBalance={accountBalance}
+                  onMarkPaid={markRecurringPaid}
+                  setActiveTab={setActiveTab}
+                />
+              )}
+              {activeTab === "accounts" && (
+                <AccountsView accounts={accounts} accountBalance={accountBalance} currency={currency} openModal={openModal} onDelete={deleteAccount} />
+              )}
+              {activeTab === "transactions" && (
+                <TransactionsView transactions={transactions} accounts={accounts} categories={categories} currency={currency} openModal={openModal} onDelete={deleteTransaction} />
+              )}
+              {activeTab === "categories" && (
+                <CategoriesView categories={categories} openModal={openModal} onDelete={deleteCategory} />
+              )}
+              {activeTab === "reports" && (
+                <ReportsView transactions={transactions} categories={categories} currency={currency} />
+              )}
+              {activeTab === "budgets" && (
+                <BudgetsView budgetStatuses={budgetStatuses} categories={categories} currency={currency} openModal={openModal} onDelete={deleteBudget} />
+              )}
+              {activeTab === "recurring" && (
+                <RecurringView recurring={recurring} accounts={accounts} categories={categories} currency={currency} openModal={openModal} onDelete={deleteRecurring} onMarkPaid={markRecurringPaid} />
+              )}
+              {activeTab === "settings" && (
+                <SettingsView currency={currency} setCurrency={setCurrency} profileName={profileName} setProfileName={setProfileName} onReset={resetAll} />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      <nav className="fixed bottom-0 left-0 right-0 flex md:hidden overflow-x-auto fp-scroll" style={{ background: "#17261D" }}>
+        {NAV_ITEMS.map((item) => (
+          <button
+            key={item.id}
+            onClick={() => setActiveTab(item.id)}
+            className="flex flex-col items-center gap-0.5 py-2"
+            style={{ color: activeTab === item.id ? "#D9B871" : "#B7C2AE", minWidth: "62px", flex: "1 0 auto" }}
+          >
+            <item.icon size={17} />
+            <span style={{ fontSize: "9px" }}>{item.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      {modal?.type === "transaction" && (
+        <Modal title={modal.data ? "Изменить операцию" : "Новая операция"} onClose={closeModal}>
+          <TransactionForm initial={modal.data} accounts={accounts} categories={categories} onSave={saveTransaction} onCancel={closeModal} />
+        </Modal>
+      )}
+      {modal?.type === "account" && (
+        <Modal title={modal.data ? "Изменить счёт" : "Новый счёт"} onClose={closeModal}>
+          <AccountForm initial={modal.data} onSave={saveAccount} onCancel={closeModal} />
+        </Modal>
+      )}
+      {modal?.type === "category" && (
+        <Modal title="Новая категория" onClose={closeModal}>
+          <CategoryForm onSave={saveCategory} onCancel={closeModal} />
+        </Modal>
+      )}
+      {modal?.type === "budget" && (
+        <Modal title={modal.data ? "Изменить лимит" : "Новый лимит"} onClose={closeModal}>
+          <BudgetForm initial={modal.data} categories={categories} onSave={saveBudget} onCancel={closeModal} />
+        </Modal>
+      )}
+      {modal?.type === "recurring" && (
+        <Modal title={modal.data ? "Изменить платёж" : "Новый регулярный платёж"} onClose={closeModal}>
+          <RecurringForm initial={modal.data} accounts={accounts} categories={categories} onSave={saveRecurring} onCancel={closeModal} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<FinancePlanner />);
+</script>
+</body>
+</html>
